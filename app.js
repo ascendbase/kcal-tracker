@@ -13,7 +13,9 @@ let state = {
     aiOpen: true, // inline AI chat panel open by default
     foods: [],   // user-created: { id, name, kcal, protein, fat, carbs } per 100g
     log: [],     // { id, name, grams, kcal, protein, fat, carbs, groupId? }
-    groups: []   // per-day meal groups: { id, name, open } — log entries reference via groupId
+    groups: [],  // per-day meal groups: { id, name, open } — log entries reference via groupId
+    history: [], // archived days: { id:'YYYY-MM-DD', savedAt, kcal, protein, fat, carbs, bmr, activity, deficit, log, groups, open? }
+    historyOpen: false // collapsible "History" panel open state
 };
 
 // ---------- Decimal input sanitizer (comma -> dot, digits only) ----------
@@ -61,7 +63,8 @@ function cacheElements() {
      'proteinPct', 'fatPct', 'carbsPct',
      'aiBtn', 'aiPanel', 'aiToggle', 'aiBody', 'aiStatus', 'aiTranscript', 'aiMic',
      'aiTextInput', 'aiSend', 'aiExamples', 'aiSettingsToggle',
-     'aiSettings', 'aiLang'
+     'aiSettings', 'aiLang',
+     'historyToggle', 'historyBody', 'historyList', 'historyCount'
     ].forEach(id => el[id] = document.getElementById(id));
 }
 
@@ -84,7 +87,9 @@ function loadState() {
             state.groups = Array.isArray(p.groups) ? p.groups : [];
             state.dbOpen = typeof p.dbOpen === 'boolean' ? p.dbOpen : true;
             state.daySavedAt = typeof p.daySavedAt === 'number' ? p.daySavedAt : 0;
-        state.aiOpen = typeof p.aiOpen === 'boolean' ? p.aiOpen : true;
+            state.aiOpen = typeof p.aiOpen === 'boolean' ? p.aiOpen : true;
+            state.history = Array.isArray(p.history) ? p.history : [];
+            state.historyOpen = typeof p.historyOpen === 'boolean' ? p.historyOpen : false;
         }
     } catch (e) {}
 }
@@ -168,6 +173,190 @@ function fillGroupSelect(preselect, sel = el.qtyGroup) {
     sel.value = state.groups.some(g => g.id === wanted) ? wanted : '';
 }
 
+// ---------- History (archived daily logs) ----------
+function todayStr(ts = Date.now()) {
+    return new Date(ts).toISOString().slice(0, 10);
+}
+
+// Snapshot the current day into state.history. Called when the day ends:
+// on the reset button and on the AI's clear_day. Same-day re-archive replaces.
+function archiveDay() {
+    if (!state.log.length && !state.groups.length) return;
+    const t = computeTotals();
+    const savedAt = Date.now();
+    const entry = {
+        id: todayStr(savedAt),
+        savedAt,
+        kcal: +fmt(t.kcal, 0), protein: +fmt(t.protein), fat: +fmt(t.fat), carbs: +fmt(t.carbs),
+        bmr: state.bmr, activity: state.activity, deficit: state.deficit,
+        log: state.log, groups: state.groups
+    };
+    const i = state.history.findIndex(h => h.id === entry.id);
+    if (i >= 0) state.history[i] = entry; else state.history.push(entry);
+    renderHistory();
+    pushHistoryEntry(entry);
+}
+
+function deleteHistory(id) {
+    const h = state.history.find(x => x.id === id);
+    if (!h) return;
+    if (!confirm(`Delete the saved day ${h.id} from history?\nThis clears it on ALL synced devices.`)) return;
+    state.history = state.history.filter(x => x.id !== id);
+    saveState();
+    renderHistory();
+    deleteHistoryCloud(id);
+    toast('Day removed from history');
+}
+
+function makeHistoryRow(h) {
+    const row = document.createElement('div');
+    row.className = 'hist-row';
+    row.dataset.id = h.id;
+    const d = new Date(h.savedAt);
+    const dateLabel = d.toLocaleDateString(undefined, {
+        weekday: 'short', month: 'short', day: 'numeric',
+        year: d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined
+    });
+    const goal = (h.bmr != null || h.activity > 0)
+        ? (+h.bmr || 0) + (+h.activity || 0) - (+h.deficit || 0)
+        : null;
+    const balance = goal > 0 ? (goal - h.kcal) : null;
+    row.innerHTML = `
+        <div class="hr-main">
+            <div class="hr-top">
+                <span class="hr-date"></span>
+                <span class="hr-kcal"></span>
+            </div>
+            <div class="hr-meta"></div>
+            <div class="hr-detail"></div>
+        </div>
+        <button class="lr-del hist-del" aria-label="Delete day">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+    `;
+    row.querySelector('.hr-date').textContent = dateLabel;
+    row.querySelector('.hr-kcal').textContent = `${fmt(h.kcal, 0)} kcal`;
+    const metaParts = [`P ${fmt(h.protein)} · F ${fmt(h.fat)} · C ${fmt(h.carbs)}`];
+    if (balance != null) {
+        metaParts.push(balance > 0 ? `${fmt(balance, 0)} left of ${fmt(goal, 0)}`
+                     : balance < 0 ? `+${fmt(-balance, 0)} over ${fmt(goal, 0)}`
+                     : 'at target');
+    }
+    row.querySelector('.hr-meta').textContent = metaParts.join(' · ');
+
+    // Expandable full-day detail
+    const detail = row.querySelector('.hr-detail');
+    const items = [...h.log].reverse();
+    if (items.length) {
+        items.forEach(item => {
+            const r = document.createElement('div');
+            r.className = 'hist-item' + (item.comment ? ' comment' : '');
+            const gname = item.groupId && h.groups ? (h.groups.find(g => g.id === item.groupId)?.name || null) : null;
+            r.innerHTML = `
+                <div class="hi-info">
+                    <div class="lr-name"></div>
+                    <div class="lr-meta"></div>
+                </div>
+                <div class="lr-kcal"></div>
+            `;
+            const nameEl = r.querySelector('.lr-name');
+            const metaEl = r.querySelector('.lr-meta');
+            const kcalEl = r.querySelector('.lr-kcal');
+            const prefix = gname ? gname + ' · ' : '';
+            nameEl.textContent = item.name;
+            if (item.comment) {
+                metaEl.textContent = prefix + 'comment';
+            } else {
+                metaEl.textContent = prefix + `${fmt(item.grams, 0)} g · P ${fmt(item.protein)} · F ${fmt(item.fat)} · C ${fmt(item.carbs)}`;
+            }
+            kcalEl.textContent = (item.kcal || 0) > 0 ? `${fmt(item.kcal, 0)} kcal` : '';
+            detail.appendChild(r);
+        });
+    } else {
+        const r = document.createElement('div');
+        r.className = 'lr-meta';
+        r.style.padding = '8px 2px';
+        r.textContent = 'No items';
+        detail.appendChild(r);
+    }
+
+    row.querySelector('.hr-main').addEventListener('click', () => {
+        row.classList.toggle('open');
+        detail.classList.toggle('show');
+    });
+    row.querySelector('.hist-del').addEventListener('click', e => {
+        e.stopPropagation();
+        deleteHistory(h.id);
+    });
+    return row;
+}
+
+function renderHistory() {
+    if (!el.historyList) return;
+    const n = state.history.length;
+    el.historyCount.textContent = n === 0 ? 'no days yet' : `${n} day${n > 1 ? 's' : ''}`;
+    el.historyList.innerHTML = '';
+    if (n === 0) {
+        const d = document.createElement('div');
+        d.className = 'db-empty';
+        d.innerHTML = 'No saved days yet.<br>Days are archived when you tap the <b>reset</b> button.';
+        el.historyList.appendChild(d);
+        return;
+    }
+    [...state.history].sort((a, b) => b.savedAt - a.savedAt).forEach(h => el.historyList.appendChild(makeHistoryRow(h)));
+}
+
+// ---------- History cloud sync (per-day rows in the 'history' table) ----------
+async function pushHistoryEntry(entry) {
+    const client = getClient();
+    if (!client) return;
+    try {
+        const { error } = await client.from('history').upsert({
+            id: entry.id, data: entry, updated_at: new Date().toISOString()
+        });
+        if (error) throw error;
+    } catch (e) {
+        console.warn('history push failed:', e);
+        daySyncFailed('History sync failed — re-run supabase.sql (history table)');
+    }
+}
+
+async function deleteHistoryCloud(id) {
+    const client = getClient();
+    if (!client) return;
+    try {
+        const { error } = await client.from('history').delete().eq('id', id);
+        if (error) throw error;
+    } catch (e) {
+        console.warn('history delete failed:', e);
+    }
+}
+
+// Merge-pull: per-day, newest savedAt wins; local-only days are pushed up.
+async function pullHistory() {
+    const client = getClient();
+    if (!client) return;
+    try {
+        const { data, error } = await client.from('history').select('id,data');
+        if (error) throw error;
+        const rows = data || [];
+        const cloudIds = new Set(rows.map(r => r.id));
+        let changed = false;
+        rows.forEach(r => {
+            const c = r.data;
+            if (!c || !c.id) return;
+            const local = state.history.find(h => h.id === c.id);
+            if (!local) { state.history.push(c); changed = true; }
+            else if ((c.savedAt || 0) > (local.savedAt || 0)) { Object.assign(local, c); changed = true; }
+        });
+        state.history.filter(h => !cloudIds.has(h.id)).forEach(h => pushHistoryEntry(h));
+        if (changed) { saveState(); renderHistory(); }
+    } catch (e) {
+        console.warn('history pull failed:', e);
+    }
+}
+
+// ---------- Food database rendering ----------
 // ---------- Food database rendering ----------
 function filteredFoods() {
     const q = el.searchInput.value.trim().toLowerCase();
@@ -962,7 +1151,8 @@ function disconnectCloud() {
 
 function resetDay() {
     if (state.log.length === 0 && !state.activity) { toast('Nothing to reset'); return; }
-    if (!confirm('Clear today\'s log and Activity?\nYour food database and BMR are kept.\nThis clears on ALL synced devices.')) return;
+    if (!confirm('Clear today\'s log and Activity?\nYour food database and BMR are kept.\nThe day is saved to History first.\nThis clears on ALL synced devices.')) return;
+    archiveDay(); // keep a copy in history before wiping
     state.log = [];
     state.groups = [];
     state.activity = 0; // BMR stays untouched
@@ -1085,6 +1275,14 @@ function wireEvents() {
 
     el.resetBtn.addEventListener('click', resetDay);
 
+    // History panel (collapsible)
+    el.historyToggle.addEventListener('click', () => {
+        state.historyOpen = !state.historyOpen;
+        el.historyBody.classList.toggle('open', state.historyOpen);
+        el.historyToggle.setAttribute('aria-expanded', String(state.historyOpen));
+        saveState();
+    });
+
     // AI voice module — inline panel next to the Foods panel
     el.aiBtn.addEventListener('click', toggleAiPanel);
     el.aiToggle.addEventListener('click', toggleAiPanel);
@@ -1136,11 +1334,16 @@ function init() {
     renderFoods();
     renderLog();
     updateTotals();
+    // Apply saved collapsed/expanded state of the History panel
+    el.historyBody.classList.toggle('open', !!state.historyOpen);
+    el.historyToggle.setAttribute('aria-expanded', String(!!state.historyOpen));
+    renderHistory();
     wireEvents();
     // Instant localStorage render is done above — now refresh from cloud in
     // the background (no spinner, no blocking; list is already visible).
-    syncPull();  // foods database
-    pullDay();   // TDEE + today's log
+    syncPull();     // foods database
+    pullDay();      // TDEE + today's log
+    pullHistory();  // archived days
 }
 
 document.addEventListener('DOMContentLoaded', init);
@@ -1632,6 +1835,7 @@ function applyAiActions(actions) {
                 break;
             case 'clear_day':
                 if (state.log.length) applied++;
+                archiveDay(); // keep a copy in history before wiping
                 state.log = [];
                 state.groups = [];
                 needRenderLog = true;

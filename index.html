@@ -111,6 +111,23 @@
                     </div>
                 </div>
             </section>
+<!-- History (archived days, collapsible) -->
+            <section class="panel db-panel">
+                <button class="db-toggle" id="historyToggle" aria-expanded="false" aria-controls="historyBody">
+                    <span class="panel-title">History</span>
+                    <span class="db-toggle-right">
+                        <span class="panel-sub" id="historyCount">no days yet</span>
+                        <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                    </span>
+                </button>
+                <div class="db-body" id="historyBody">
+                    <div class="db-inner">
+                        <div class="history-list" id="historyList"></div>
+                    </div>
+                </div>
+            </section>
 <!-- AI chat (inline, collapsible) -->
             <section class="panel db-panel" id="aiPanel">
                 <button class="db-toggle" id="aiToggle" aria-expanded="true" aria-controls="aiBody">
@@ -261,7 +278,7 @@
             <button class="btn ghost" id="supaDisconnect">Disconnect</button>
             <button class="btn solid" id="supaSave">Save &amp; sync</button>
         </div>
-        <div class="set-note">Create the <b>foods</b> table first — see supabase.sql in the repo. The anon key is public-safe when RLS allows anon access.</div>
+        <div class="set-note">Run <b>supabase.sql</b> in the SQL Editor first — it creates the <b>foods</b>, <b>day</b> and <b>history</b> tables (re-running is safe). The anon key is public-safe when RLS allows anon access.</div>
         <button class="btn ghost full" id="settingsCancel">Close</button>
     </div>
 </div>

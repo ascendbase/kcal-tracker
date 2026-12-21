@@ -53,3 +53,27 @@ drop policy if exists "day anon update" on public.day;
 create policy "day anon read"   on public.day for select using (true);
 create policy "day anon insert" on public.day for insert with check (true);
 create policy "day anon update" on public.day for update using (true);
+
+-- ============================================================
+-- History: one row per archived day (id = 'YYYY-MM-DD').
+-- 'data' holds the full day snapshot (totals, TDEE inputs, log, groups).
+-- Newest savedAt inside 'data' wins on conflicts.
+-- Re-running this file is safe.
+-- ============================================================
+create table if not exists public.history (
+    id text primary key,
+    data jsonb not null,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.history enable row level security;
+
+drop policy if exists "history anon read"   on public.history;
+drop policy if exists "history anon insert" on public.history;
+drop policy if exists "history anon update" on public.history;
+drop policy if exists "history anon delete" on public.history;
+
+create policy "history anon read"   on public.history for select using (true);
+create policy "history anon insert" on public.history for insert with check (true);
+create policy "history anon update" on public.history for update using (true);
+create policy "history anon delete" on public.history for delete using (true);

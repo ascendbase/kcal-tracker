@@ -10,6 +10,7 @@ Minimal calorie & macro tracker with a personal food database and cloud sync.
 - Decimal-safe inputs (0.3 works with dot, comma auto-converts)
 - Day log + TDEE persist in localStorage; "Reset day" clears only the log/TDEE
 - **Supabase cloud sync** of the foods database across devices
+- **History**: days are archived (with totals and the full log) when you reset the day, viewable and deletable in a collapsible History panel; synced to a `history` table in the cloud
 
 ## AI voice logging (OpenRouter)
 1. Configure the key once on the server: Vercel → project → Settings →

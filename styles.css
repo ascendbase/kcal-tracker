@@ -537,3 +537,27 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 .log-row { touch-action: pan-y; -webkit-user-select: none; user-select: none; }
 .log-row.dragging { opacity: .45; }
 .group-head.drag-target { background: var(--card-hi); border-radius: var(--r-sm); }
+
+/* ---------- History (archived days) ---------- */
+.hist-row {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 12px 2px;
+    border-bottom: 1px solid var(--line);
+}
+.hist-row:last-child { border-bottom: 0; }
+.hr-main { flex: 1; min-width: 0; cursor: pointer; }
+.hr-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.hr-date { font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hr-kcal { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.hr-meta { font-size: 12.5px; color: var(--t2); margin-top: 2px; }
+.hr-detail { display: none; padding-top: 6px; }
+.hr-detail.show { display: block; }
+.hist-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 2px;
+}
+.hist-item.comment .lr-name { color: var(--t2); font-style: italic; }
+.hist-item .lr-name { font-size: 14px; }
+.hist-item .lr-meta { font-size: 11.5px; margin-top: 1px; }
+.hist-item .lr-kcal { font-size: 13px; }
+.hist-del:active { color: var(--red); transform: scale(.85); }
