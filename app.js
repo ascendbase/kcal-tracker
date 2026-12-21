@@ -246,6 +246,12 @@ function makeHistoryRow(h) {
 
     // Expandable full-day detail
     const detail = row.querySelector('.hr-detail');
+    if (h.bmr != null || (h.activity || 0) > 0 || (h.deficit || 0) > 0) {
+        const tdee = document.createElement('div');
+        tdee.className = 'hist-tdee';
+        tdee.textContent = `BMR ${fmt(h.bmr, 0)} · Activity ${fmt(h.activity || 0, 0)} · Deficit ${fmt(h.deficit || 0, 0)}${goal > 0 ? ` → target ${fmt(goal, 0)}` : ''}`;
+        detail.appendChild(tdee);
+    }
     const items = [...h.log].reverse();
     if (items.length) {
         items.forEach(item => {
