@@ -11,6 +11,8 @@ Minimal calorie & macro tracker with a personal food database and cloud sync.
 - Day log + TDEE persist in localStorage; "Reset day" clears only the log/TDEE
 - **Supabase cloud sync** of the foods database across devices
 - **History**: days are archived (with totals and the full log) when you reset the day, viewable and deletable in a collapsible History panel; synced to a `history` table in the cloud
+- **Body weight** input (kg) that is archived with each saved day
+- **Total deficit goal** (permanent, user-set): the app sums each archived day's real deficit `(BMR + Activity − kcal eaten)`; over-maintenance days count negatively, so the "kcal left" number goes back up. The single-row `day` table carries `weight` / `total_deficit` columns for permanent inputs
 
 ## AI voice logging (OpenRouter)
 1. Configure the key once on the server: Vercel → project → Settings →

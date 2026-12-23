@@ -8,6 +8,8 @@ let state = {
     bmr: null,   // BMR — permanent, survives the reset button
     activity: 0, // Activity — resets to 0 on day reset
     deficit: 0,  // Daily deficit goal — permanent, survives the reset button
+    weight: null, // Body weight (kg) — permanent, archived into each saved day
+    totalDeficitGoal: 0, // Permanent total kcal deficit goal (0 = not set)
     dbOpen: true, // collapsible "Foods" panel open by default
     daySavedAt: 0, // last synced day-state timestamp (ms)
     aiOpen: true, // inline AI chat panel open by default
@@ -45,7 +47,8 @@ function sanitizeDecimalInput(input) {
 
 const el = {};
 function cacheElements() {
-    ['bmrInput', 'activityInput', 'deficitInput', 'addCommentBtn', 'addGroupBtn', 'searchInput', 'searchClear', 'foodList', 'customFoodForm',
+    ['bmrInput', 'activityInput', 'deficitInput', 'weightInput', 'totalDeficitInput',
+     'goalWrap', 'goalLeft', 'goalFill', 'goalNote', 'addCommentBtn', 'addGroupBtn', 'searchInput', 'searchClear', 'foodList', 'customFoodForm',
      'customName', 'customKcal', 'customProtein', 'customFat', 'customCarbs',
      'cancelCustom', 'addCustomBtn', 'loggedList', 'loggedCount', 'emptyState',
      'totalKcal', 'totalProtein', 'totalFat', 'totalCarbs',
@@ -82,6 +85,8 @@ function loadState() {
             state.bmr = typeof p.bmr === 'number' ? p.bmr : null;
             state.activity = typeof p.activity === 'number' ? p.activity : 0;
             state.deficit = typeof p.deficit === 'number' ? p.deficit : 0;
+            state.weight = typeof p.weight === 'number' ? p.weight : null;
+            state.totalDeficitGoal = typeof p.totalDeficitGoal === 'number' ? p.totalDeficitGoal : 0;
             state.foods = Array.isArray(p.foods) ? p.foods : [];
             state.log = Array.isArray(p.log) ? p.log : [];
             state.groups = Array.isArray(p.groups) ? p.groups : [];
@@ -188,7 +193,7 @@ function archiveDay() {
         id: todayStr(savedAt),
         savedAt,
         kcal: +fmt(t.kcal, 0), protein: +fmt(t.protein), fat: +fmt(t.fat), carbs: +fmt(t.carbs),
-        bmr: state.bmr, activity: state.activity, deficit: state.deficit,
+        bmr: state.bmr, activity: state.activity, deficit: state.deficit, weight: state.weight,
         log: state.log, groups: state.groups
     };
     const i = state.history.findIndex(h => h.id === entry.id);
@@ -249,7 +254,7 @@ function makeHistoryRow(h) {
     if (h.bmr != null || (h.activity || 0) > 0 || (h.deficit || 0) > 0) {
         const tdee = document.createElement('div');
         tdee.className = 'hist-tdee';
-        tdee.textContent = `BMR ${fmt(h.bmr, 0)} · Activity ${fmt(h.activity || 0, 0)} · Deficit ${fmt(h.deficit || 0, 0)}${goal > 0 ? ` → target ${fmt(goal, 0)}` : ''}`;
+        tdee.textContent = `BMR ${fmt(h.bmr, 0)} · Activity ${fmt(h.activity || 0, 0)} · Deficit ${fmt(h.deficit || 0, 0)}${goal > 0 ? ` → target ${fmt(goal, 0)}` : ''}${h.weight ? ` · Weight ${fmt(h.weight)} kg` : ''}`;
         detail.appendChild(tdee);
     }
     const items = [...h.log].reverse();
@@ -300,6 +305,7 @@ function makeHistoryRow(h) {
 function renderHistory() {
     if (!el.historyList) return;
     const n = state.history.length;
+    updateTotalGoal(); // archived days drive the remaining total deficit
     el.historyCount.textContent = n === 0 ? 'no days yet' : `${n} day${n > 1 ? 's' : ''}`;
     el.historyList.innerHTML = '';
     if (n === 0) {
@@ -362,7 +368,40 @@ async function pullHistory() {
     }
 }
 
-// ---------- Food database rendering ----------
+// ---------- Total deficit goal ----------
+// A day's real deficit = its own TDEE (BMR + Activity as saved that day) minus
+// the kcal eaten. Over-maintenance days produce a NEGATIVE day deficit, so the
+// remaining total goes UP again instead of down.
+function dayDeficit(h) {
+    const tdee = (+h.bmr || 0) + (+h.activity || 0);
+    if (tdee <= 0) return null; // no TDEE recorded for that day → can't measure
+    return tdee - (+h.kcal || 0);
+}
+
+function totalDeficitDone() {
+    let sum = 0;
+    state.history.forEach(h => {
+        const d = dayDeficit(h);
+        if (d != null) sum += d;
+    });
+    return sum;
+}
+
+function updateTotalGoal() {
+    if (!el.goalWrap) return;
+    const goal = state.totalDeficitGoal || 0;
+    if (goal <= 0) { el.goalWrap.style.display = 'none'; return; }
+    el.goalWrap.style.display = '';
+    const done = totalDeficitDone();
+    const left = goal - done;
+    el.goalLeft.textContent = fmt(left, 0);
+    el.goalFill.style.width = Math.max(0, Math.min(100, done / goal * 100)) + '%';
+    const parts = [`${fmt(done, 0)} of ${fmt(goal, 0)} kcal done`];
+    const d = dayDeficit({ bmr: state.bmr, activity: state.activity, kcal: computeTotals().kcal });
+    if (d != null) parts.push(`today ${d >= 0 ? '−' : '+'}${fmt(Math.abs(d), 0)} (not saved yet)`);
+    el.goalNote.textContent = parts.join(' · ');
+}
+
 // ---------- Food database rendering ----------
 function filteredFoods() {
     const q = el.searchInput.value.trim().toLowerCase();
@@ -698,6 +737,8 @@ function updateTotals() {
         el.fatPct.textContent = '0%';
         el.carbsPct.textContent = '0%';
     }
+
+    updateTotalGoal(); // "today (not saved yet)" line follows the live log
 }
 // ---------- Quantity sheet ----------
 let sheetFood = null;
@@ -1000,7 +1041,7 @@ function getGoal() {
 }
 
 function daySig() {
-    return JSON.stringify([state.bmr, state.activity, state.deficit, state.log, state.groups]);
+    return JSON.stringify([state.bmr, state.activity, state.deficit, state.weight, state.totalDeficitGoal, state.log, state.groups]);
 }
 
 function scheduleDayPush() {
@@ -1017,6 +1058,7 @@ function scheduleDayPush() {
 // it. We try to send groups; if the column is missing we remember that (per
 // session) and keep pushing without it — groups just stay on this device.
 let dayNoGroupsColumn = false;
+let dayNoExtraColumns = false; // older schema without weight / total_deficit
 
 async function pushDay(sig) {
     const client = getClient();
@@ -1028,6 +1070,10 @@ async function pushDay(sig) {
             deficit: state.deficit, log: state.log, updated_at: ts
         };
         if (!dayNoGroupsColumn) row.groups = state.groups;
+        if (!dayNoExtraColumns) {
+            row.weight = state.weight;
+            row.total_deficit = state.totalDeficitGoal || 0;
+        }
         const { error } = await client.from('day').upsert(row);
         if (error && !dayNoGroupsColumn && /groups/i.test(error.message || '')) {
             // Older schema without the groups column — retry without it
@@ -1035,6 +1081,13 @@ async function pushDay(sig) {
             delete row.groups;
             const { error: e2 } = await client.from('day').upsert(row);
             if (e2) throw e2;
+        } else if (error && !dayNoExtraColumns && /weight|total_deficit/i.test(error.message || '')) {
+            // Older schema without the weight / total_deficit columns — retry without them
+            dayNoExtraColumns = true;
+            delete row.weight;
+            delete row.total_deficit;
+            const { error: e3 } = await client.from('day').upsert(row);
+            if (e3) throw e3;
         } else if (error) {
             throw error;
         }
@@ -1079,6 +1132,9 @@ async function pullDay() {
             state.bmr = data.bmr == null ? null : +data.bmr;
             state.activity = data.activity == null ? 0 : +data.activity;
             state.deficit = data.deficit == null ? 0 : +data.deficit;
+            // Only adopt the new permanent fields when the columns exist
+            if (data.weight !== undefined) state.weight = data.weight == null ? null : +data.weight;
+            if (data.total_deficit !== undefined) state.totalDeficitGoal = data.total_deficit == null ? 0 : +data.total_deficit;
             state.log = Array.isArray(data.log) ? data.log : [];
             // Only adopt groups when the column exists — a schema without it must not wipe local groups
             if (Array.isArray(data.groups)) state.groups = data.groups;
@@ -1089,6 +1145,8 @@ async function pullDay() {
             if (el.bmrInput) el.bmrInput.value = state.bmr || '';
             if (el.activityInput) el.activityInput.value = state.activity || '';
             if (el.deficitInput) el.deficitInput.value = state.deficit || '';
+            if (el.weightInput) el.weightInput.value = state.weight || '';
+            if (el.totalDeficitInput) el.totalDeficitInput.value = state.totalDeficitGoal || '';
             renderLog();
             updateTotals();
             if (state.log.length) toast('Day loaded from cloud');
@@ -1194,6 +1252,19 @@ function wireEvents() {
         updateTotals();
     });
 
+    el.weightInput.addEventListener('input', () => {
+        const v = parseFloat(el.weightInput.value);
+        state.weight = (!isNaN(v) && v > 0) ? v : null;
+        saveState();
+    });
+
+    el.totalDeficitInput.addEventListener('input', () => {
+        const v = parseFloat(el.totalDeficitInput.value);
+        state.totalDeficitGoal = (!isNaN(v) && v > 0) ? v : 0;
+        saveState();
+        updateTotalGoal();
+    });
+
     el.addCommentBtn.addEventListener('click', () => openCommentModal());
     el.addGroupBtn.addEventListener('click', () => {
         const name = prompt('New group name');
@@ -1251,7 +1322,7 @@ function wireEvents() {
 
     // Decimal inputs: allow "0.3" style entry regardless of keyboard locale
     [el.customKcal, el.customProtein, el.customFat, el.customCarbs,
-     el.bmrInput, el.activityInput, el.deficitInput, el.quantityInput,
+     el.bmrInput, el.activityInput, el.deficitInput, el.quantityInput, el.weightInput, el.totalDeficitInput,
      el.commentKcal, el.commentProtein, el.commentFat, el.commentCarbs
     ].forEach(sanitizeDecimalInput);
 
@@ -1330,6 +1401,8 @@ function init() {
     if (state.bmr) el.bmrInput.value = state.bmr;
     if (state.activity) el.activityInput.value = state.activity;
     if (state.deficit) el.deficitInput.value = state.deficit;
+    if (state.weight) el.weightInput.value = state.weight;
+    if (state.totalDeficitGoal) el.totalDeficitInput.value = state.totalDeficitGoal;
     // Apply saved collapsed/expanded state of the Foods panel
     el.dbBody.classList.toggle('open', state.dbOpen !== false);
     el.dbToggle.setAttribute('aria-expanded', String(state.dbOpen !== false));
