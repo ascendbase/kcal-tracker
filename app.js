@@ -48,7 +48,7 @@ function sanitizeDecimalInput(input) {
 const el = {};
 function cacheElements() {
     ['bmrInput', 'activityInput', 'deficitInput', 'weightInput', 'totalDeficitInput',
-     'goalWrap', 'goalLeft', 'goalFill', 'goalNote', 'addCommentBtn', 'addGroupBtn', 'searchInput', 'searchClear', 'foodList', 'customFoodForm',
+     'goalWrap', 'goalLeft', 'goalFill', 'goalNote', 'goalBf', 'addCommentBtn', 'addGroupBtn', 'searchInput', 'searchClear', 'foodList', 'customFoodForm',
      'customName', 'customKcal', 'customProtein', 'customFat', 'customCarbs',
      'cancelCustom', 'addCustomBtn', 'loggedList', 'loggedCount', 'emptyState',
      'totalKcal', 'totalProtein', 'totalFat', 'totalCarbs',
@@ -396,6 +396,20 @@ function updateTotalGoal() {
     const left = goal - done;
     el.goalLeft.textContent = fmt(left, 0);
     el.goalFill.style.width = Math.max(0, Math.min(100, done / goal * 100)) + '%';
+
+    // BF%: (kcal left / 9000 / body weight) * 100  — 9000 kcal ≈ 1 kg of body fat
+    const w = state.weight;
+    if (left > 0 && w && w > 0) {
+        const bf = (left / 9000 / w) * 100;
+        el.goalBf.textContent = `BF% left to burn: ${fmt(bf, 2)}% (≈ ${fmt(left / 9000)} kg fat)`;
+        el.goalBf.style.display = '';
+    } else if (left <= 0) {
+        el.goalBf.textContent = 'BF% 0% — goal reached';
+        el.goalBf.style.display = '';
+    } else {
+        el.goalBf.textContent = 'BF% — set body weight';
+        el.goalBf.style.display = '';
+    }
     const parts = [`${fmt(done, 0)} of ${fmt(goal, 0)} kcal done`];
     const d = dayDeficit({ bmr: state.bmr, activity: state.activity, kcal: computeTotals().kcal });
     if (d != null) parts.push(`today ${d >= 0 ? '−' : '+'}${fmt(Math.abs(d), 0)} (not saved yet)`);
@@ -1256,6 +1270,7 @@ function wireEvents() {
         const v = parseFloat(el.weightInput.value);
         state.weight = (!isNaN(v) && v > 0) ? v : null;
         saveState();
+        updateTotalGoal(); // BF% depends on body weight
     });
 
     el.totalDeficitInput.addEventListener('input', () => {
