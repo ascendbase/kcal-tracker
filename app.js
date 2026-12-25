@@ -67,6 +67,9 @@ function cacheElements() {
      'aiBtn', 'aiPanel', 'aiToggle', 'aiBody', 'aiStatus', 'aiTranscript', 'aiMic',
      'aiTextInput', 'aiSend', 'aiExamples', 'aiSettingsToggle',
      'aiSettings', 'aiLang',
+     'aiModel', 'aiModelList', 'aiModelNote', 'aiAudioEnabled', 'aiAudioWrap',
+     'aiAudioModel', 'aiAudioModelList', 'aiAudioNote', 'aiSystemPrompt',
+     'aiPromptDefault', 'aiPromptClear', 'aiSettingsSave',
      'historyToggle', 'historyBody', 'historyList', 'historyCount'
     ].forEach(id => el[id] = document.getElementById(id));
 }
@@ -192,6 +195,7 @@ function archiveDay() {
     const entry = {
         id: todayStr(savedAt),
         savedAt,
+        updatedAt: savedAt, // last-modified stamp for cloud conflict resolution
         kcal: +fmt(t.kcal, 0), protein: +fmt(t.protein), fat: +fmt(t.fat), carbs: +fmt(t.carbs),
         bmr: state.bmr, activity: state.activity, deficit: state.deficit, weight: state.weight,
         log: state.log, groups: state.groups
@@ -200,6 +204,48 @@ function archiveDay() {
     if (i >= 0) state.history[i] = entry; else state.history.push(entry);
     renderHistory();
     pushHistoryEntry(entry);
+}
+
+// "Last modified" stamp used when merging a day with the cloud copy. Renaming a
+// day moves its date (and therefore savedAt) without losing the edit, so the
+// newer stamp lives in updatedAt when present.
+function stampOf(h) {
+    return (h && (h.updatedAt || h.savedAt)) || 0;
+}
+
+// Move a saved day to another date. The row's id (the cloud primary key) and
+// its timestamp both move, so the label, the sort order and the total deficit
+// keep matching the new date. An existing day on the target date is replaced
+// only after confirmation.
+function changeHistoryDate(id, newId) {
+    const h = state.history.find(x => x.id === id);
+    if (!h || typeof newId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(newId) || newId === id) return;
+    const [y, m, d] = newId.split('-').map(Number);
+    const prev = new Date(h.savedAt);
+    const moved = new Date(y, m - 1, d, prev.getHours(), prev.getMinutes(), prev.getSeconds(), prev.getMilliseconds());
+    if (isNaN(moved.getTime()) || moved.getFullYear() !== y || moved.getMonth() !== m - 1 || moved.getDate() !== d) {
+        toast('Invalid date');
+        return;
+    }
+    const clash = state.history.find(x => x.id === newId);
+    if (clash && !confirm(`A saved day already exists for ${newId}.\nReplace it with this day?`)) return;
+
+    h.id = newId;
+    h.savedAt = moved.getTime();
+    h.updatedAt = Date.now();
+    if (clash) state.history = state.history.filter(x => x !== clash);
+    saveState();
+    renderHistory();
+    syncHistoryRename(id, clash ? newId : null, h);
+    toast(`Day moved to ${newId}`);
+}
+
+// Cloud side of a rename: drop the old row (and the replaced one) before
+// upserting the day under its new id.
+async function syncHistoryRename(oldId, replacedId, entry) {
+    await deleteHistoryCloud(oldId);
+    if (replacedId) await deleteHistoryCloud(replacedId);
+    await pushHistoryEntry(entry);
 }
 
 function deleteHistory(id) {
@@ -234,7 +280,11 @@ function makeHistoryRow(h) {
             </div>
             <div class="hr-meta"></div>
             <div class="hr-detail"></div>
+            <input type="date" class="hist-date-input" style="display:none" aria-label="Date of this saved day">
         </div>
+        <button class="lr-del hist-date-btn" aria-label="Change the date of this day">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
+        </button>
         <button class="lr-del hist-del" aria-label="Delete day">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
@@ -299,6 +349,26 @@ function makeHistoryRow(h) {
         e.stopPropagation();
         deleteHistory(h.id);
     });
+
+    // Change this day's date: reveal a native date picker, apply on selection.
+    const dateBtn = row.querySelector('.hist-date-btn');
+    const dateInput = row.querySelector('.hist-date-input');
+    dateInput.value = h.id;
+    const hidePicker = () => { dateInput.style.display = 'none'; };
+    dateBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        dateInput.style.display = '';
+        try { if (typeof dateInput.showPicker === 'function') dateInput.showPicker(); else dateInput.focus(); }
+        catch (err) { dateInput.focus(); }
+    });
+    dateInput.addEventListener('click', e => e.stopPropagation());
+    dateInput.addEventListener('change', () => {
+        const next = dateInput.value;
+        hidePicker();
+        if (next && next !== h.id) changeHistoryDate(h.id, next);
+    });
+    dateInput.addEventListener('blur', hidePicker);
+    dateInput.addEventListener('keydown', e => { if (e.key === 'Escape') { hidePicker(); e.stopPropagation(); } });
     return row;
 }
 
@@ -344,7 +414,8 @@ async function deleteHistoryCloud(id) {
     }
 }
 
-// Merge-pull: per-day, newest savedAt wins; local-only days are pushed up.
+// Merge-pull: per-day, the newest last-modified stamp (updatedAt, falling back
+// to savedAt) wins; local-only days are pushed up.
 async function pullHistory() {
     const client = getClient();
     if (!client) return;
@@ -359,7 +430,7 @@ async function pullHistory() {
             if (!c || !c.id) return;
             const local = state.history.find(h => h.id === c.id);
             if (!local) { state.history.push(c); changed = true; }
-            else if ((c.savedAt || 0) > (local.savedAt || 0)) { Object.assign(local, c); changed = true; }
+            else if (stampOf(c) > stampOf(local)) { Object.assign(local, c); changed = true; }
         });
         state.history.filter(h => !cloudIds.has(h.id)).forEach(h => pushHistoryEntry(h));
         if (changed) { saveState(); renderHistory(); }
@@ -1386,10 +1457,32 @@ function wireEvents() {
     el.aiSettingsToggle.addEventListener('click', () => {
         const show = el.aiSettings.style.display === 'none';
         el.aiSettings.style.display = show ? '' : 'none';
-        el.aiSettingsToggle.textContent = show ? 'Hide settings' : 'Voice language';
-        if (show) el.aiLang.value = loadAiCfg()?.lang || '';
+        el.aiSettingsToggle.textContent = show ? 'Hide settings' : 'AI settings';
+        if (show) {
+            fillAiSettings();
+            // Model lists come from OpenRouter's public catalogue; the server
+            // info tells us which model the deployment's env vars provide.
+            loadAiModelLists();
+            fetchAiServerInfo().then(renderAiServerNote);
+        }
     });
-    el.aiSettings.addEventListener('change', saveAiCfgFromInputs);
+    el.aiSettingsSave.addEventListener('click', saveAiCfgFromInputs);
+    el.aiAudioEnabled.addEventListener('change', syncAiAudioField);
+    el.aiPromptDefault.addEventListener('click', () => {
+        el.aiSystemPrompt.value = aiSystemPrompt();
+        toast('Built-in prompt loaded — press Save to keep it');
+    });
+    el.aiPromptClear.addEventListener('click', () => {
+        el.aiSystemPrompt.value = '';
+        toast('Prompt cleared — press Save to use the built-in one');
+    });
+    // The voice language is saved on change (it only affects browser STT).
+    el.aiLang.addEventListener('change', () => {
+        const cfg = loadAiCfg();
+        cfg.lang = el.aiLang.value || '';
+        saveAiCfg(cfg);
+        toast('Voice language saved');
+    });
 
     // Cross-device sync: adopt cloud changes when the app regains focus,
     // and never lose a pending push when it loses focus / is closed.
@@ -1433,6 +1526,9 @@ function init() {
     el.historyToggle.setAttribute('aria-expanded', String(!!state.historyOpen));
     renderHistory();
     wireEvents();
+    // Learn the deployment's default model(s) so audio mode can resolve an env
+    // default before the settings sheet is ever opened.
+    fetchAiServerInfo();
     // Instant localStorage render is done above — now refresh from cloud in
     // the background (no spinner, no blocking; list is already visible).
     syncPull();     // foods database
@@ -1448,26 +1544,29 @@ document.addEventListener('DOMContentLoaded', init);
    ========================================== */
 const AI_CFG_KEY = 'kcal-ai-cfg';
 const AI_DEFAULT_MODEL = 'openai/gpt-4o-mini';
+// Used when the model list can't be fetched from OpenRouter (offline / blocked).
+const AI_FALLBACK_TEXT_MODELS = ['openai/gpt-4o-mini', 'openai/gpt-4.1-mini', 'anthropic/claude-3.5-haiku',
+    'google/gemini-2.5-flash', 'meta-llama/llama-3.3-70b-instruct'];
+const AI_FALLBACK_AUDIO_MODELS = ['google/gemini-2.5-flash', 'google/gemini-2.0-flash-001', 'openai/gpt-4o-audio-preview'];
 let aiRecognition = null;   // active SpeechRecognition instance
 let aiListening = false;
 let aiBusy = false;
 
+// Config shape (localStorage 'kcal-ai-cfg'):
+//   lang: 'ru-RU' | ''              — browser speech-recognition language
+//   model: 'openai/gpt-4o-mini' | '' — text model; '' = server env default
+//   audioEnabled: bool               — voice goes to an audio model as real audio
+//   audioModel: 'google/…' | ''      — audio model; '' = server env default
+//   systemPrompt: '' | 'custom…'     — '' = built-in prompt
+//   key: 'sk-or-…'                   — legacy, only for the no-server fallback
 function loadAiCfg() {
     let cfg = null;
     try { cfg = JSON.parse(localStorage.getItem(AI_CFG_KEY)) || null; } catch (e) { cfg = null; }
-    // Fall back to deployment env (env.js written at build time by build-env.js).
-    // Per-device key from the settings sheet wins over the env key.
+    if (!cfg || typeof cfg !== 'object') cfg = {};
+    // Optional fallback to an env.js written at build time, if one exists.
     const env = (typeof window !== 'undefined' && window.ENV) || {};
-    if (!cfg || !cfg.key) {
-        if (env.OPENROUTER_API_KEY) {
-            cfg = {
-                key: env.OPENROUTER_API_KEY,
-                model: cfg?.model || env.OPENROUTER_MODEL || AI_DEFAULT_MODEL
-            };
-        } else if (!cfg) {
-            cfg = null;
-        }
-    }
+    if (!cfg.key && env.OPENROUTER_API_KEY) cfg.key = env.OPENROUTER_API_KEY;
+    if (!cfg.model && env.OPENROUTER_MODEL) cfg.model = env.OPENROUTER_MODEL;
     return cfg;
 }
 
@@ -1475,22 +1574,131 @@ function saveAiCfg(cfg) {
     try { localStorage.setItem(AI_CFG_KEY, JSON.stringify(cfg)); } catch (e) {}
 }
 
+// ---- Server info (what the Vercel env vars provide) ----
+let aiServerInfo = null; // { hasKey, defaultModel, defaultAudioModel } | null
+async function fetchAiServerInfo() {
+    try {
+        const r = await fetch('/api/ai', { method: 'GET' });
+        if (!r.ok) { aiServerInfo = null; return null; }
+        const info = await r.json();
+        aiServerInfo = (info && typeof info === 'object') ? info : null;
+    } catch (e) { aiServerInfo = null; }
+    return aiServerInfo;
+}
+
 function saveAiCfgFromInputs() {
-    // Only the voice language is user-configurable; the OpenRouter key/model
-    // live on the server (Vercel env vars, used by the /api/ai proxy).
-    const existing = loadAiCfg();
-    saveAiCfg({ lang: el.aiLang.value || '', model: existing?.model || '', key: existing?.key || '' });
-    toast('Voice language saved');
+    const cfg = loadAiCfg();
+    cfg.lang = el.aiLang.value || '';
+    cfg.model = el.aiModel.value.trim();
+    cfg.audioEnabled = !!el.aiAudioEnabled.checked;
+    cfg.audioModel = el.aiAudioModel.value.trim();
+    cfg.systemPrompt = el.aiSystemPrompt.value.trim();
+    saveAiCfg(cfg);
+    if (cfg.audioEnabled && !aiAudioModel()) toast('Pick an audio model — voice needs an audio-capable model');
+    else toast('AI settings saved');
+    if (!aiListening && !aiRec && !aiBusy) el.aiStatus.textContent = aiIdleHint();
+}
+
+// ---- Model lists from OpenRouter's public catalogue ----
+let aiModelsLoading = null;
+function fillAiDatalist(dl, models) {
+    if (!dl) return;
+    dl.textContent = '';
+    models.slice(0, 500).forEach(m => {
+        const o = document.createElement('option');
+        o.value = m.id;
+        if (m.name && m.name !== m.id) o.label = m.name;
+        dl.appendChild(o);
+    });
+}
+function loadAiModelLists() {
+    if (aiModelsLoading) return aiModelsLoading;
+    aiModelsLoading = (async () => {
+        let text = [], audio = [];
+        try {
+            const r = await fetch('https://openrouter.ai/api/v1/models');
+            if (r.ok) {
+                const j = await r.json();
+                (Array.isArray(j.data) ? j.data : []).forEach(m => {
+                    if (!m || !m.id) return;
+                    const entry = { id: m.id, name: m.name || '' };
+                    text.push(entry);
+                    const mods = (m.architecture && m.architecture.input_modalities) || [];
+                    if (Array.isArray(mods) && mods.includes('audio')) audio.push(entry);
+                });
+            }
+        } catch (e) { /* offline / blocked — fall back to the static suggestions */ }
+        if (!text.length) text = AI_FALLBACK_TEXT_MODELS.map(id => ({ id, name: '' }));
+        if (!audio.length) audio = AI_FALLBACK_AUDIO_MODELS.map(id => ({ id, name: '' }));
+        fillAiDatalist(el.aiModelList, text);
+        fillAiDatalist(el.aiAudioModelList, audio);
+    })();
+    return aiModelsLoading;
+}
+
+// ---- Settings sheet helpers ----
+function aiAudioModeOn() {
+    return !!loadAiCfg().audioEnabled;
+}
+// Audio model: UI value → server env default → '' (nothing usable).
+function aiAudioModel() {
+    const cfg = loadAiCfg();
+    return (cfg.audioModel || '').trim() || ((aiServerInfo && aiServerInfo.defaultAudioModel) || '').trim();
+}
+
+function syncAiAudioField() {
+    if (!el.aiAudioWrap) return;
+    el.aiAudioWrap.style.display = el.aiAudioEnabled.checked ? '' : 'none';
+}
+
+function fillAiSettings() {
+    const cfg = loadAiCfg();
+    el.aiLang.value = cfg.lang || '';
+    el.aiModel.value = cfg.model || '';
+    el.aiAudioEnabled.checked = !!cfg.audioEnabled;
+    el.aiAudioModel.value = cfg.audioModel || '';
+    el.aiSystemPrompt.value = cfg.systemPrompt || '';
+    syncAiAudioField();
+    renderAiServerNote();
+}
+
+function renderAiServerNote() {
+    if (!el.aiModelNote) return;
+    const note = el.aiModelNote;
+    note.textContent = '';
+    const line = (label, value) => {
+        const d = document.createElement('div');
+        if (value) { const b = document.createElement('b'); b.textContent = value; d.append(label, b); }
+        else d.textContent = label;
+        note.appendChild(d);
+    };
+    const info = aiServerInfo;
+    if (info && info.defaultModel) line('Server default (Vercel env OPENROUTER_MODEL): ', info.defaultModel);
+    else line('Server default unknown — the AI proxy only runs on the deployed site.');
+    if (info && info.defaultAudioModel) line('Audio default (env OPENROUTER_AUDIO_MODEL): ', info.defaultAudioModel);
+    if (info && info.hasKey === false) line('⚠️ No OPENROUTER_API_KEY on the server — AI calls will fail.');
+    line('Leave a field empty to use the server default.');
+}
+
+// Idle hint shown under the mic — names the model when audio mode is on.
+function aiIdleHint() {
+    if (aiAudioModeOn()) {
+        const m = aiAudioModel();
+        return m ? `Tap the mic — voice goes to ${m} as audio` : 'Pick an audio model in AI settings';
+    }
+    return 'Tap the mic and speak';
 }
 
 // Fill the AI panel UI (examples chips, language, reset status).
 // Called when the panel is opened (topbar mic button or after a day reset).
 function openAiPanel() {
-    el.aiStatus.textContent = 'Tap the mic and speak';
+    el.aiStatus.textContent = aiIdleHint();
     el.aiStatus.className = 'ai-status';
     el.aiTranscript.textContent = '';
     el.aiTextInput.value = '';
-    el.aiLang.value = loadAiCfg()?.lang || '';
+    el.aiLang.value = loadAiCfg().lang || '';
+    // Warm the server-info cache so audio mode can resolve an env default.
+    fetchAiServerInfo();
     if (!el.aiExamples.childElementCount) {
         ['150 g chicken breast', 'breakfast: 2 eggs, 60 g oatmeal, 200 ml milk, one banana, coffee with milk',
      'set BMR to 1750', 'remove the coffee', 'add a comment cheat meal, about 1200 kcal',
@@ -1611,6 +1819,8 @@ function scheduleAiSilenceSend() {
 }
 
 function toggleAiListening() {
+    // Audio mode: the mic records real audio for an audio-capable model.
+    if (aiAudioModeOn()) { toggleAiAudioRecording(); return; }
     if (aiListening) {
         // manual stop: send whatever was captured so far
         stopAiListening();
@@ -1638,6 +1848,178 @@ function stopAiListening() {
     aiSilenceTimer = null;
     el.aiMic.classList.remove('listening');
     if (aiRecognition) { try { aiRecognition.stop(); } catch (e) {} aiRecognition = null; }
+    if (aiRec) finishAiAudioRecording(false); // discard — used when the panel closes
+}
+
+// ---------- Audio recording (audio-capable models) ----------
+// Real microphone audio for models that accept audio input. The clip is
+// recorded with MediaRecorder, down-mixed / resampled to 16 kHz mono WAV in
+// the browser and sent as an `input_audio` part to the chosen audio model.
+const AI_AUDIO_MAX_MS = 60000;     // hard cap — keeps the base64 WAV under the request limit
+const AI_AUDIO_SILENCE_MS = 3000;  // auto-send after this much silence (same as STT mode)
+const AI_AUDIO_IDLE_MS = 8000;     // give up when nobody speaks at all
+const AI_AUDIO_VOICE_RMS = 0.02;   // speech activity threshold (time-domain RMS)
+const AI_AUDIO_MAX_B64 = 3.6e6;    // refuse to send clips that are too large
+let aiRec = null;                  // active recording session
+
+function fmtAiClock(ms) {
+    const s = Math.abs(Math.round(ms / 1000));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+async function toggleAiAudioRecording() {
+    if (aiRec) { finishAiAudioRecording(true); return; } // manual tap: send
+    if (aiBusy) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined'
+        || !(window.AudioContext || window.webkitAudioContext)) {
+        aiSetStatus('Audio recording is not supported in this browser — type instead, or turn the audio model off in AI settings', 'err');
+        return;
+    }
+    const model = aiAudioModel();
+    if (!model) { aiSetStatus('No audio model set — pick one in AI settings (e.g. google/gemini-2.5-flash)', 'err'); return; }
+
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (e) { aiSetStatus('Microphone blocked — allow it in browser settings', 'err'); return; }
+
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const level = new Float32Array(analyser.fftSize);
+
+    let recorder;
+    try { recorder = new MediaRecorder(stream); }
+    catch (e) {
+        stream.getTracks().forEach(t => { try { t.stop(); } catch (e2) {} });
+        try { ctx.close(); } catch (e2) {}
+        aiSetStatus('Audio recording is not supported in this browser', 'err');
+        return;
+    }
+    const session = { stream, ctx, recorder, chunks: [], startedAt: Date.now(), finished: false };
+    recorder.ondataavailable = e => { if (e.data && e.data.size) session.chunks.push(e.data); };
+    aiRec = session;
+    try { recorder.start(250); }
+    catch (e) { finishAiAudioRecording(false); aiSetStatus('Could not start the recorder', 'err'); return; }
+
+    el.aiMic.classList.add('listening');
+    el.aiTranscript.textContent = '';
+    aiSetStatus(`Recording audio for ${model} — it sends after 3 s of silence or when you tap the mic.`, 'listening');
+
+    // Level meter + silence detection (speech is "heard" when RMS crosses the
+    // threshold; the clip is sent once the room has been quiet for 3 s).
+    let lastVoice = session.startedAt, heard = false;
+    const tick = () => {
+        if (aiRec !== session || session.finished) return;
+        const now = Date.now();
+        analyser.getFloatTimeDomainData(level);
+        let sum = 0;
+        for (let i = 0; i < level.length; i++) sum += level[i] * level[i];
+        if (Math.sqrt(sum / level.length) > AI_AUDIO_VOICE_RMS) { lastVoice = now; heard = true; }
+        const elapsed = now - session.startedAt;
+        el.aiTranscript.textContent = `● ${fmtAiClock(elapsed)}${heard ? '' : ' — waiting for speech…'}`;
+        if (heard && now - lastVoice > AI_AUDIO_SILENCE_MS) { finishAiAudioRecording(true); return; }
+        if (!heard && now - lastVoice > AI_AUDIO_IDLE_MS) {
+            finishAiAudioRecording(false);
+            aiSetStatus('Nothing captured — tap the mic and speak', 'err');
+            return;
+        }
+        if (elapsed > AI_AUDIO_MAX_MS) { finishAiAudioRecording(true); return; }
+        requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+}
+
+// Stop the recorder; `send` decides whether the clip is forwarded to the model.
+function finishAiAudioRecording(send) {
+    const s = aiRec;
+    if (!s || s.finished) return;
+    s.finished = true;
+    aiRec = null;
+    el.aiMic.classList.remove('listening');
+    const finish = () => {
+        try { s.ctx.close(); } catch (e) {}
+        s.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+        const blob = send && s.chunks.length ? new Blob(s.chunks, { type: s.recorder.mimeType || 'audio/webm' }) : null;
+        s.chunks.length = 0;
+        if (blob) sendAiAudio(blob);
+    };
+    try {
+        if (s.recorder.state !== 'inactive') { s.recorder.onstop = finish; s.recorder.stop(); }
+        else finish();
+    } catch (e) { finish(); }
+}
+
+async function sendAiAudio(blob) {
+    if (!blob.size) { aiSetStatus('Nothing captured — tap the mic and speak', 'err'); return; }
+    aiSetStatus('Preparing audio…', 'busy');
+    try {
+        const wav = await encodeAiWavBase64(blob);
+        if (wav.base64.length > AI_AUDIO_MAX_B64) throw new Error('recording too long — keep it under a minute');
+        el.aiTranscript.textContent = `🎙 ${fmtAiClock(wav.seconds * 1000)} audio message`;
+        runAiCommand('', { data: wav.base64, format: 'wav' });
+    } catch (e) {
+        aiSetStatus('Could not encode the recording: ' + (e.message || 'unsupported audio'), 'err');
+    }
+}
+
+// Decode the recorded clip, down-mix to mono, resample to 16 kHz and return
+// base64 16-bit PCM WAV — the format audio-capable models accept.
+function decodeAiAudio(ctx, arrayBuffer) {
+    return new Promise((resolve, reject) => {
+        const p = ctx.decodeAudioData(arrayBuffer, resolve, reject);
+        if (p && typeof p.then === 'function') p.then(resolve, reject);
+    });
+}
+
+function bytesToBase64(bytes) {
+    let out = '';
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+        out += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    }
+    return btoa(out);
+}
+
+async function encodeAiWavBase64(blob) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!window.OfflineAudioContext) throw new Error('this browser cannot resample audio');
+    const ctx = new Ctx();
+    let decoded;
+    try { decoded = await decodeAiAudio(ctx, await blob.arrayBuffer()); }
+    finally { try { await ctx.close(); } catch (e) {} }
+
+    const rate = 16000;
+    const frames = Math.max(1, Math.round(decoded.duration * rate));
+    const offline = new OfflineAudioContext(1, frames, rate);
+    const source = offline.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offline.destination); // stereo -> mono down-mix is automatic
+    source.start();
+    const samples = (await offline.startRendering()).getChannelData(0);
+
+    const bytes = new Uint8Array(44 + samples.length * 2);
+    const view = new DataView(bytes.buffer);
+    const ascii = (offset, text) => { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); };
+    ascii(0, 'RIFF');
+    view.setUint32(4, 36 + samples.length * 2, true);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    view.setUint32(16, 16, true);            // PCM header size
+    view.setUint16(20, 1, true);             // PCM
+    view.setUint16(22, 1, true);             // mono
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);      // byte rate
+    view.setUint16(32, 2, true);             // block align
+    view.setUint16(34, 16, true);            // bits per sample
+    ascii(36, 'data');
+    view.setUint32(40, samples.length * 2, true);
+    for (let i = 0, o = 44; i < samples.length; i++, o += 2) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+    return { base64: bytesToBase64(bytes), seconds: decoded.duration };
 }
 
 // ---------- OpenRouter call ----------
@@ -1651,6 +2033,7 @@ function aiStateSnapshot() {
     };
 }
 
+// Built-in prompt; the settings sheet can override it per device.
 function aiSystemPrompt() {
     return `You are the assistant inside a calorie tracker app. The user speaks casually (e.g. "had 150g chicken and some rice", "half the pasta left", "two eggs"). Respond ONLY with a JSON object, no markdown.
 
@@ -1684,32 +2067,68 @@ Response schema:
 If the request is ambiguous or a food is not in the list and macros cannot be trusted, still reply and use the closest safe action or no actions.`;
 }
 
-async function runAiCommand(transcript) {
+// The prompt actually sent: the user's custom one from AI settings, else built-in.
+function getAiSystemPrompt() {
+    const custom = (loadAiCfg().systemPrompt || '').trim();
+    return custom || aiSystemPrompt();
+}
+
+// Models sometimes wrap the JSON in prose or fences — take the object out.
+function aiParseJsonReply(content) {
+    const cleaned = String(content).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    try { return JSON.parse(cleaned); } catch (e) { /* fall through */ }
+    const start = cleaned.indexOf('{'), end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error('AI returned invalid JSON');
+}
+
+// audio: { data: '<base64 wav>', format: 'wav' } when the command came in as
+// real recorded audio; otherwise `transcript` is the text the user sent.
+async function runAiCommand(transcript, audio) {
+    if (aiBusy) return;
     const cfg = loadAiCfg();
+    const isAudio = !!(audio && audio.data);
+    // Empty model = "use whatever the deployment's env vars define".
+    const model = isAudio ? aiAudioModel() : (cfg.model || '').trim();
+    if (isAudio && !model) {
+        aiSetStatus('No audio model set — pick one in AI settings', 'err');
+        return;
+    }
+
     aiBusy = true;
     el.aiMic.disabled = true;
-    aiSetStatus('Thinking…', 'busy');
-    const payload = {
-        model: cfg?.model || AI_DEFAULT_MODEL,
-        messages: [
-            { role: 'system', content: aiSystemPrompt() },
-            { role: 'user', content: `Current app state:\n${JSON.stringify(aiStateSnapshot())}\n\nUser command: "${transcript}"` }
+    aiSetStatus(isAudio ? 'Sending audio…' : 'Thinking…', 'busy');
+
+    const stateText = `Current app state:\n${JSON.stringify(aiStateSnapshot())}`;
+    const userContent = isAudio
+        ? [
+            { type: 'text', text: `${stateText}\n\nThe user's command is spoken in the attached audio — interpret it exactly as if it had been typed.${transcript ? ` (Browser speech-to-text transcript, may contain errors: "${transcript}")` : ''}` },
+            { type: 'input_audio', input_audio: { data: audio.data, format: audio.format || 'wav' } }
         ]
-    };
+        : `${stateText}\n\nUser command: "${transcript}"`;
+    const messages = [
+        { role: 'system', content: getAiSystemPrompt() },
+        { role: 'user', content: userContent }
+    ];
+    const payload = { model, audio: isAudio, messages };
+
     try {
         // Primary path: same-origin serverless proxy (/api/ai) — the OpenRouter
-        // key + model live in Vercel env vars, nothing user-facing. Fallback to a
-        // direct call with a locally stored key only when the proxy doesn't exist
-        // (e.g. index.html opened from disk without a server).
+        // key lives in Vercel env vars and the model falls back to
+        // OPENROUTER_MODEL when `model` is empty. Fallback to a direct call with
+        // a locally stored key only when the proxy doesn't exist (e.g.
+        // index.html opened from disk without a server).
         let res = await fetch('/api/ai', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         });
         if (res.status === 404) {
-            if (!cfg?.key) {
+            if (!cfg.key) {
                 throw new Error('AI proxy not available — open the deployed site (Vercel URL)');
             }
+            const direct = { model: model || AI_DEFAULT_MODEL, messages };
+            if (!isAudio) direct.response_format = { type: 'json_object' };
             res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
                 method: 'POST',
                 headers: {
@@ -1718,21 +2137,22 @@ async function runAiCommand(transcript) {
                     'HTTP-Referer': location.origin || 'https://kcal-tracker.local',
                     'X-Title': 'Kcal Tracker'
                 },
-                body: JSON.stringify({ ...payload, response_format: { type: 'json_object' } })
+                body: JSON.stringify(direct)
             });
         }
         if (!res.ok) {
             const body = await res.text().catch(() => '');
             throw new Error(res.status === 401 ? 'Invalid OpenRouter key'
                 : res.status === 402 ? 'OpenRouter: out of credits'
+                : res.status === 413 ? 'Recording too large — record a shorter clip'
                 : res.status === 429 ? 'Rate limit — try again in a minute'
-                : `AI error ${res.status}${body ? ': ' + body.slice(0, 120) : ''}`);
+                : `AI error ${res.status}${body ? ': ' + body.slice(0, 160) : ''}`);
         }
         const data = await res.json();
         let content = data?.choices?.[0]?.message?.content;
-        if (!content) throw new Error('Empty AI response');
-        content = content.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-        const parsed = JSON.parse(content);
+        if (Array.isArray(content)) content = content.map(p => (typeof p === 'string' ? p : (p && p.text) || '')).join('');
+        if (!content) throw new Error(data?.error?.message || 'Empty AI response');
+        const parsed = aiParseJsonReply(content);
         const applied = applyAiActions(Array.isArray(parsed.actions) ? parsed.actions : []);
         aiSetStatus(parsed.reply || `Done — ${applied} change${applied === 1 ? '' : 's'}`, 'ok');
         if (applied > 0) toast(`AI applied ${applied} change${applied === 1 ? '' : 's'}`);

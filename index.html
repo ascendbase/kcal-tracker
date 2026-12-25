@@ -158,9 +158,39 @@
                         </div>
                         <div class="chips" id="aiExamples"></div>
                         <div class="sheet-actions">
-                            <button class="btn ghost" id="aiSettingsToggle">Voice language</button>
+                            <button class="btn ghost" id="aiSettingsToggle">AI settings</button>
                         </div>
                         <div id="aiSettings" style="display:none">
+                            <div class="set-field">
+                                <label for="aiModel">Text model (OpenRouter id)</label>
+                                <input type="text" id="aiModel" list="aiModelList" placeholder="Server default (Vercel env)" autocomplete="off" spellcheck="false" autocapitalize="off">
+                                <datalist id="aiModelList"></datalist>
+                                <div class="set-note" id="aiModelNote">Server default: unknown — the AI proxy only runs on the deployed site.</div>
+                            </div>
+
+                            <div class="set-field">
+                                <label class="ai-check" for="aiAudioEnabled">
+                                    <input type="checkbox" id="aiAudioEnabled">
+                                    <span>Use a separate audio model for voice</span>
+                                </label>
+                                <div id="aiAudioWrap" style="display:none">
+                                    <label for="aiAudioModel" class="ai-sublabel">Audio model (must accept audio input)</label>
+                                    <input type="text" id="aiAudioModel" list="aiAudioModelList" placeholder="e.g. google/gemini-2.5-flash" autocomplete="off" spellcheck="false" autocapitalize="off">
+                                    <datalist id="aiAudioModelList"></datalist>
+                                    <div class="set-note" id="aiAudioNote">With this on, the mic records real audio (16 kHz WAV) and sends it to the audio model; typed commands keep going to the text model. The voice input language below is not used in this mode.</div>
+                                </div>
+                            </div>
+
+                            <div class="set-field">
+                                <label for="aiSystemPrompt">System prompt</label>
+                                <textarea id="aiSystemPrompt" rows="12" spellcheck="false" placeholder="Empty = built-in prompt"></textarea>
+                                <div class="set-note">Empty uses the built-in prompt. The app always appends the current state (foods, today's log, BMR…) as the user message, and parses the reply as JSON — keep the action list and the <b>{"reply":"…","actions":[…]}</b> schema in your prompt.</div>
+                                <div class="sheet-actions ai-prompt-actions">
+                                    <button class="btn ghost" id="aiPromptDefault" type="button">Load built-in</button>
+                                    <button class="btn ghost" id="aiPromptClear" type="button">Clear</button>
+                                </div>
+                            </div>
+
                             <div class="set-field">
                                 <label for="aiLang">Voice input language</label>
                                 <select id="aiLang">
@@ -170,7 +200,10 @@
                                     <option value="uk-UA">Українська (uk-UA)</option>
                                 </select>
                             </div>
-                            <div class="set-note">The AI model runs on the server — nothing to configure here.</div>
+
+                            <div class="sheet-actions">
+                                <button class="btn solid" id="aiSettingsSave" type="button">Save AI settings</button>
+                            </div>
                         </div>
                     </div>
                 </div>
